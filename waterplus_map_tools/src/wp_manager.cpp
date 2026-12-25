@@ -84,8 +84,8 @@ bool getWaypointByName(waterplus_map_tools::GetWaypointByName::Request &req, wat
     bool bResultGetWP = false;
     for(int i=0;i<nNumWP;i++)
     {
-        std::size_t found = arWaypoint[i].name.find(reqName); 
-        if(found != std::string::npos)
+        // 航点 1 不能匹配 10。
+        if (arWaypoint[i].name == reqName)
         {
             res.name = arWaypoint[i].name;
             res.pose = arWaypoint[i].pose;

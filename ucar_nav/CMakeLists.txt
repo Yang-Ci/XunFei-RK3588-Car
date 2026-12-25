@@ -9,6 +9,8 @@ project(ucar_nav)
 ## is used, also find other catkin packages
 find_package(catkin REQUIRED COMPONENTS
   nav_msgs
+  geometry_msgs
+  sensor_msgs
   roscpp
   rospy
   std_msgs

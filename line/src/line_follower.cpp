@@ -6,7 +6,7 @@
 #include <opencv2/opencv.hpp>
 #include <opencv2/highgui/highgui.hpp>
 #include <opencv2/imgproc/imgproc.hpp>
-#include <std_msgs/Bool.h>
+#include <std_srvs/SetBool.h>
 
 // 定义小车的状态
 enum class CarState {
@@ -30,7 +30,7 @@ private:
     ros::NodeHandle nh_;
     image_transport::ImageTransport it_;
     image_transport::Subscriber image_sub_;
-    ros::Subscriber start_signal_sub_;
+    ros::ServiceServer enable_service_;
     ros::Publisher cmd_vel_pub_;
     image_transport::Publisher debug_image_pub_;
 
@@ -60,18 +60,16 @@ private:
     ros::Duration search_turn_duration_segment_; // 每个小段转弯的时间
     double current_search_angular_z_; // 当前搜索的角速度方向
 
-    double current_curve_indicator_; // 指示赛道弯曲程度，例如底部和中部质心的偏差
-
     // 函数
     void processImage(const cv::Mat& input_image, cv::Mat& output_image, int& error, bool& obstacle_detected);
     geometry_msgs::Twist calculateControlSignal(int error);
-    void startSignalCallback(const std_msgs::Bool::ConstPtr& msg);
+    bool setEnabled(std_srvs::SetBool::Request& req, std_srvs::SetBool::Response& res);
 };
 
 LineFollower::LineFollower() : it_(nh_) {
     // 初始化ROS句柄、发布者和订阅者
     image_sub_ = it_.subscribe("/usb_cam/image_raw", 1, &LineFollower::imageCallback, this);
-    //start_signal_sub_ = nh_.subscribe("/start_signal",1, &LineFollower::startSignalCallback, this);
+    enable_service_ = nh_.advertiseService("/line_follower/enable", &LineFollower::setEnabled, this);
     cmd_vel_pub_ = nh_.advertise<geometry_msgs::Twist>("/cmd_vel", 1);
     debug_image_pub_ = it_.advertise("/line_follower/debug_image", 1);
 
@@ -98,44 +96,31 @@ LineFollower::LineFollower() : it_(nh_) {
     error_ = 0.0;
     last_error_ = 0.0;
     integral_error_ = 0.0;
-    state_ = CarState::PAUSED;
-    is_active_ = false;
+    ros::NodeHandle priv("~");
+    priv.param("auto_start", is_active_, true);
+    state_ = is_active_ ? CarState::LANE_FOLLOWING : CarState::PAUSED;
 
     search_turn_duration_segment_ = ros::Duration(0.7); // 例如，每0.7秒切换一次转向方向
     current_search_angular_z_ = angular_velocity_max_ * 0.7; // 默认先向右转
 
 }
 
-void LineFollower::startSignalCallback(const std_msgs::Bool::ConstPtr& msg) {
-    if (msg->data && !is_active_) { // 如果收到true且当前未激活
-        is_active_ = true;
-        state_ = CarState::LANE_FOLLOWING; // 切换到巡线状态
-        ROS_INFO("Start signal received! Car activated.");
-    } else if (!msg->data && is_active_) { // 如果收到false且当前已激活
-        is_active_ = false;
-        state_ = CarState::PAUSED; // 切换到暂停状态
-        ROS_INFO("Stop signal received! Car paused.");
+bool LineFollower::setEnabled(std_srvs::SetBool::Request& req, std_srvs::SetBool::Response& res) {
+    if (req.data != is_active_) {
+        is_active_ = req.data;
+        state_ = is_active_ ? CarState::LANE_FOLLOWING : CarState::PAUSED;
+        integral_error_ = last_error_ = 0.0;
+        reacquire_current_count_ = 0;
+        if (!is_active_) cmd_vel_pub_.publish(geometry_msgs::Twist());
     }
+    res.success = true;
+    res.message = is_active_ ? "active" : "paused";
+    return true;
 }
 
 void LineFollower::imageCallback(const sensor_msgs::ImageConstPtr& msg) {
-    is_active_ = true;
-    state_ = CarState::LANE_FOLLOWING; // 切换到巡线状态
-    ROS_INFO("Start signal received! Car activated.");
-
-    if (!is_active_) {
-        // 如果未激活，保持小车静止
-        ROS_WARN("car pause!!!");
-        geometry_msgs::Twist stop_cmd;
-        stop_cmd.linear.x = 0;
-        stop_cmd.angular.z = 0;
-        cmd_vel_pub_.publish(stop_cmd);
-        return; // 直接返回，不执行后续逻辑
-    }
-
-    is_active_ = true;
-    state_ = CarState::LANE_FOLLOWING; // 切换到巡线状态
-    ROS_INFO("Start signal received! Car activated.");
+    // 导航期间不发布任何速度指令，包括零速度。
+    if (!is_active_) return;
 
     cv_bridge::CvImagePtr cv_ptr;
     try {
@@ -152,12 +137,10 @@ void LineFollower::imageCallback(const sensor_msgs::ImageConstPtr& msg) {
     // 1. 图像处理
     processImage(cv_ptr->image, processed_image, current_error, obstacle_detected);
     
-    // 发布调试图像
-    cv_bridge::CvImage debug_msg;
-    debug_msg.header = msg->header;
-    debug_msg.encoding = sensor_msgs::image_encodings::MONO8; // 调试图像通常是二值图，所以用MONO8
-    debug_msg.image = processed_image;
-    debug_image_pub_.publish(debug_msg.toImageMsg());
+    if (debug_image_pub_.getNumSubscribers() > 0) {
+        cv_bridge::CvImage debug_msg(msg->header, sensor_msgs::image_encodings::MONO8, processed_image);
+        debug_image_pub_.publish(debug_msg.toImageMsg());
+    }
 
     // 2. 状态机决策
     geometry_msgs::Twist cmd_vel;
@@ -336,58 +319,6 @@ void LineFollower::processImage(const cv::Mat& input_image, cv::Mat& output_mask
         }
         // 如果通过了所有过滤条件，则认为这是赛道线的一部分
         cv::drawContours(filtered_line_mask, contours, i, cv::Scalar(255), cv::FILLED);
-    }
-
-// --- 多段质心计算 ---
-    int cx_bottom = -1, cx_middle = -1; // 初始化为无效值
-
-    // 定义多条扫描线的高度（占ROI的高度比例）
-    // 这里的行号是相对于ROI的行号
-    int scan_line_bottom_roi_y = roi.rows * 0.9; // 靠近ROI底部
-    int scan_line_middle_roi_y = roi.rows * 0.5; // ROI中部
-
-    // 扫描底部线
-    if (scan_line_bottom_roi_y >= 0 && scan_line_bottom_roi_y < roi.rows) {
-        cv::Mat bottom_line_row = filtered_line_mask.row(scan_line_bottom_roi_y);
-        cv::Moments M_bottom = cv::moments(bottom_line_row, true);
-        if (M_bottom.m00 > 0) {
-            cx_bottom = M_bottom.m10 / M_bottom.m00;
-        }
-    }
-
-    // 扫描中部线
-    if (scan_line_middle_roi_y >= 0 && scan_line_middle_roi_y < roi.rows) {
-        cv::Mat middle_line_row = filtered_line_mask.row(scan_line_middle_roi_y);
-        cv::Moments M_middle = cv::moments(middle_line_row, true);
-        if (M_middle.m00 > 0) {
-            cx_middle = M_middle.m10 / M_middle.m00;
-        }
-    }
-
-    // 计算巡线误差 (仍然以底部线为主要依据)
-    if (cx_bottom != -1) {
-        error = filtered_line_mask.cols / 2 - cx_bottom; // 误差 = 图像中心 - 赛道线中心
-        // 更新主要的误差值
-    } else {
-        error = 999; // 未找到赛道线
-        ROS_WARN_THROTTLE(1, "Lane line not found in main ROI!");
-    }
-
-    // 计算曲率指标
-    current_curve_indicator_ = 0.0; // 默认直线
-    if (cx_bottom != -1 && cx_middle != -1) {
-        // 底部和中部质心之间的水平距离，反映弯曲程度
-        double center_diff = static_cast<double>(cx_bottom - cx_middle);
-        // 将差值归一化，例如，除以图像宽度的一半，使其在 -1 到 1 之间
-        current_curve_indicator_ = center_diff / (roi.cols / 2.0);
-        // 限制在合理范围，防止极端值
-        if (current_curve_indicator_ > 1.0) current_curve_indicator_ = 1.0;
-        if (current_curve_indicator_ < -1.0) current_curve_indicator_ = -1.0;
-
-        // ROS_INFO_THROTTLE(0.5, "Curve Indicator: %.2f", current_curve_indicator_);
-    } else {
-        // 如果某条线未找到，则曲率指标设为0，或者上一次的值
-        // 这里为了简单，设为0，表示不确定弯道情况，可以考虑保持last_curve_indicator_
     }
 
     // --- 障碍物处理 ---

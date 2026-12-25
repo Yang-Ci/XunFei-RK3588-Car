@@ -67,4 +67,9 @@
     <!-- Other tools can request additional information be placed here -->
 
   </export>
+  <exec_depend>usb_cam</exec_depend>
+  <exec_depend>ucar_object_detection</exec_depend>
+  <exec_depend>speech_command</exec_depend>
+  <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
 </package>

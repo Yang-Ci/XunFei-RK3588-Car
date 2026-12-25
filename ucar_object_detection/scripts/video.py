@@ -3,31 +3,13 @@
 
 import numpy as np
 import cv2
-import logging
+import os
+import time
 import rospy
 from std_msgs.msg import String
 from sensor_msgs.msg import Image
 from cv_bridge import CvBridge
 from rknnlite.api import RKNNLite
-import datetime as dt
-import rosgraph.roslogging
-
-# 替换ROS默认的日志配置函数，避免加载错误配置
-def custom_configure_logging(name, level=None, filename=None):
-    root_logger = logging.getLogger()
-    root_logger.setLevel(logging.INFO)
-    if not any(isinstance(h, logging.StreamHandler) for h in root_logger.handlers):
-        console_handler = logging.StreamHandler()
-        console_handler.setLevel(logging.INFO)
-        formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
-        console_handler.setFormatter(formatter)
-        root_logger.addHandler(console_handler)
-    return ""
-
-rosgraph.roslogging.configure_logging = custom_configure_logging
-
-RKNN_MODEL = '/home/iflytek/ucar_ws/src/ucar_object_detection/rknn_model/best.rknn'
-
 
 IMG_SIZE = 640
 OBJ_THRESH = 0.25
@@ -163,24 +145,24 @@ def draw(image, boxes, scores, classes, fps):
 bridge = CvBridge()
 rknn = None
 pub = None
-last_time = None
+display_output = False
 
 def image_callback(msg):
-    global rknn, pub, last_time
-
     try:
         img = bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
     except Exception as e:
-        logging.error(f"图像转换失败: {e}")
+        rospy.logerr(f"图像转换失败: {e}")
         return
 
     img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
     img_resized = cv2.resize(img_rgb, (IMG_SIZE, IMG_SIZE))
 
-    start_time = dt.datetime.utcnow()
+    start_time = time.perf_counter()
     outputs = rknn.inference(inputs=[img_resized])
-    duration = dt.datetime.utcnow() - start_time
-    fps = round(1000000 / (duration.microseconds + 1))
+    if outputs is None or len(outputs) != 3:
+        rospy.logwarn_throttle(5, "RKNN 模型没有返回三个检测输出")
+        return
+    fps = round(1 / max(time.perf_counter() - start_time, 1e-6))
 
     input0_data = outputs[0].reshape([3, -1] + list(outputs[0].shape[-2:]))
     input1_data = outputs[1].reshape([3, -1] + list(outputs[1].shape[-2:]))
@@ -194,17 +176,14 @@ def image_callback(msg):
 
     boxes, classes, scores = yolov5_post_process(input_data)
 
-    img_draw = cv2.cvtColor(img_resized, cv2.COLOR_RGB2BGR)
-
-    detected_objects = []
     if boxes is not None:
-        for cl in classes:
-            detected_objects.append(CLASSES[cl])
-        unique_objects = list(set(detected_objects))
-        obj_str = ",".join(unique_objects)
-        pub.publish(obj_str)
-        logging.info(f"发布识别结果: {obj_str}")
+        labels = dict.fromkeys(CLASSES[cl] for cl in classes)
+        pub.publish(",".join(labels))
 
+    if not display_output:
+        return
+    img_draw = cv2.cvtColor(img_resized, cv2.COLOR_RGB2BGR)
+    if boxes is not None:
         draw(img_draw, boxes, scores, classes, fps)
     else:
         cv2.putText(img_draw, 'No object detected.', (20, 50),
@@ -218,33 +197,26 @@ def image_callback(msg):
         rospy.signal_shutdown("用户退出程序")
 
 def main():
-    global rknn, pub
+    global rknn, pub, display_output
     rospy.init_node('yolo_detector', anonymous=True)
-    pub = rospy.Publisher('/yolo_objects', String, queue_size=10)
+    pub = rospy.Publisher('/yolo_objects', String, queue_size=1)
+    display_output = rospy.get_param("~display_output", False)
+    model_file = rospy.get_param("~model_file", os.path.expanduser("~/ucar_ws/src/ucar_object_detection/rknn_model/best.rknn"))
 
     rknn = RKNNLite()
-    logging.info(f"加载RKNN模型: {RKNN_MODEL}")
-    ret = rknn.load_rknn(RKNN_MODEL)
-    if ret != 0:
-        logging.error(f"模型加载失败，错误码: {ret}")
-        exit(ret)
+    try:
+        rospy.loginfo("加载 RKNN 模型 %s", model_file)
+        if rknn.load_rknn(model_file) != 0:
+            raise RuntimeError("模型加载失败")
+        if rknn.init_runtime(core_mask=RKNNLite.NPU_CORE_0_1_2) != 0:
+            raise RuntimeError("NPU 初始化失败")
+        rospy.Subscriber('/usb_cam/image_raw', Image, image_callback, queue_size=1, buff_size=2**22)
+        rospy.spin()
+    finally:
+        if display_output:
+            cv2.destroyAllWindows()
+        rknn.release()
 
-    logging.info("初始化NPU运行环境")
-    ret = rknn.init_runtime(core_mask=RKNNLite.NPU_CORE_0_1_2)
-    if ret != 0:
-        logging.error(f"运行环境初始化失败，错误码: {ret}")
-        exit(ret)
-    logging.info("NPU初始化完成")
-
-    rospy.Subscriber('/usb_cam/image_raw', Image, image_callback)
-    rospy.loginfo("yolo_detector节点启动，等待图像数据...")
-    rospy.spin()
-
-    # 程序退出时释放资源
-    cv2.destroyAllWindows()
-    rknn.release()
-    logging.info("程序退出，资源已释放")
 
 if __name__ == '__main__':
     main()
-

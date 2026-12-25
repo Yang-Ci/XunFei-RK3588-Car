@@ -65,6 +65,6 @@ install(DIRECTORY config/
 install(DIRECTORY launch/
   DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}/launch
 )
-install(TARGETS task_executor
+install(TARGETS task_executor object_selector
   RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )

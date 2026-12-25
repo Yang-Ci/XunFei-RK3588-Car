@@ -1,9 +1,20 @@
 <launch>
-    <!-- 启动usb_cam节点 -->
-    <include file="$(find usb_cam)/launch/usb_cam-test.launch"/>
-    <!-- 启动二维码识别Python节点 -->
-    <node pkg="ucar_camera" type="ucar_cam.py" name="ucar_cam" output="screen"/>
-
-    <!-- 启动YOLO检测Python节点 -->
-    <node pkg="ucar_object" type="object_selector.py" name="object_selector" output="screen"/>
+  <arg name="start_camera" default="true"/>
+  <arg name="display_output" default="false"/>
+  <arg name="audio_dir" default="$(find speech_command)/audio/all"/>
+  <arg name="model_file" default="$(find ucar_object_detection)/rknn_model/best.rknn"/>
+  <include if="$(arg start_camera)" file="$(find usb_cam)/launch/usb_cam-test.launch"/>
+  <node pkg="ucar_camera" type="ucar_cam.py" name="ucar_cam" output="screen">
+    <param name="audio_dir" value="$(arg audio_dir)"/>
+    <param name="display_output" value="$(arg display_output)"/>
+  </node>
+  <node pkg="ucar_object_detection" type="video.py" name="video_processor" output="screen">
+    <param name="model_file" value="$(arg model_file)"/>
+    <param name="display_output" value="$(arg display_output)"/>
+  </node>
+  <node pkg="ucar_object_detection" type="object_selector" name="object_selector" output="screen">
+    <param name="audio_dir" value="$(arg audio_dir)"/>
+    <remap from="/speech_done" to="/object_speech_done"/>
+    <remap from="/selected_object" to="/task_status/object1"/>
+  </node>
 </launch>

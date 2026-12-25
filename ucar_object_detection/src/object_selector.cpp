@@ -9,6 +9,11 @@
 #include <ctime>
 #include <sstream>
 #include <cstdlib>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <cerrno>
+
+extern char** environ;
 
 class ObjectSelector
 {
@@ -39,11 +44,13 @@ public:
         // 初始化订阅者和发布者
         category_sub_ = nh_.subscribe("/task_status/category", 1, &ObjectSelector::categoryCb, this);
         yolo_sub_ = nh_.subscribe("/yolo_objects", 1, &ObjectSelector::yoloCb, this);
-        result_pub_ = nh_.advertise<std_msgs::String>("/selected_object", 1);
+        result_pub_ = nh_.advertise<std_msgs::String>("/selected_object", 1, true);
         speech_done_pub_ = nh_.advertise<std_msgs::Bool>("/speech_done", 1);
 
-        // 每次启动时清空日志文件
-        clearLogFile();
+        ros::NodeHandle priv("~");
+        const std::string home = getenv("HOME") ? getenv("HOME") : "";
+        priv.param("log_path", log_path_, home + "/.ros/object_detect_history.txt");
+        priv.param("audio_dir", audio_dir_, home + "/ucar_ws/src/speech_command/audio/all");
         
         ROS_INFO("【object_selector】节点已启动，等待类别和识别数据...");
     }
@@ -62,7 +69,7 @@ private:
     std::map<std::string, std::vector<std::string>> category_to_objects_;
     std::map<std::string, std::string> category_correction_;
 
-    std::string log_path_ = "/home/iflytek/log/object_detect_history.txt"; // 日志路径
+    std::string log_path_, audio_dir_;
 
     // 去除前后空格并转为小写
     std::string trim_lower(const std::string& s)
@@ -72,20 +79,6 @@ private:
         std::string t = (start == std::string::npos) ? "" : s.substr(start, end - start + 1);
         std::transform(t.begin(), t.end(), t.begin(), ::tolower);
         return t;
-    }
-
-    // 清空日志文件
-    void clearLogFile()
-    {
-        std::ofstream fout(log_path_, std::ios::trunc);
-        if (fout)
-        {
-            ROS_INFO("【object_selector】日志文件已清空: %s", log_path_.c_str());
-        }
-        else
-        {
-            ROS_WARN("【object_selector】无法清空日志文件: %s", log_path_.c_str());
-        }
     }
 
     void categoryCb(const std_msgs::String::ConstPtr& msg)
@@ -98,7 +91,7 @@ private:
     {
         if (category_.empty())
         {
-            ROS_WARN("【object_selector】还未收到二维码任务类别，暂不处理识别结果");
+            ROS_DEBUG_THROTTLE(5, "等待二维码任务类别");
             return;
         }
 
@@ -223,14 +216,27 @@ private:
     // 播放音频
     void playAudio(const std::string& obj)
     {
-        std::string home = getenv("HOME") ? getenv("HOME") : "";
-        std::string audio_path = home + "/ucar_ws/src/speech_command/audio/all/get_" + obj + ".wav";
+        const std::string audio_path = audio_dir_ + "/get_" + obj + ".wav";
         std::ifstream fin(audio_path);
         if (fin)
         {
             ROS_INFO("【object_selector】播放语音: get_%s.wav", obj.c_str());
-            std::string cmd = "aplay '" + audio_path + "'";
-            system(cmd.c_str());
+            char player[] = "aplay";
+            char* args[] = {player, const_cast<char*>(audio_path.c_str()), nullptr};
+            pid_t pid;
+            if (posix_spawnp(&pid, player, nullptr, nullptr, args, environ) != 0) {
+                ROS_WARN("无法启动 aplay");
+                return;
+            }
+            int status = 0;
+            pid_t result;
+            do {
+                result = waitpid(pid, &status, 0);
+            } while (result == -1 && errno == EINTR);
+            if (result != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+                ROS_WARN("物品播报失败");
+                return;
+            }
             ros::Duration(0.5).sleep();
             std_msgs::Bool done_msg;
             done_msg.data = true;

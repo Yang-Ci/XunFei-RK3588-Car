@@ -4,6 +4,7 @@
 import rospy
 import json
 import os
+import subprocess
 from std_msgs.msg import String, Bool
 
 # 分类信息（与任务类别匹配）
@@ -20,7 +21,15 @@ class RoomDetector:
         self.detected_object2 = None
         self.detected_room = None
 
-        # 订阅话题配置
+        self.update_pub = rospy.Publisher("/task_update", String, queue_size=10)
+        self.status = {
+            key: rospy.Publisher("/task_status/" + key, String, queue_size=1, latch=True)
+            for key in ("room", "object2")
+        }
+        self.audio_done_pub = rospy.Publisher("/audio_played_done", Bool, queue_size=10)
+        self.audio_dir = rospy.get_param("~audio_dir", os.path.expanduser("~/ucar_ws/src/speech_command/audio/all"))
+        self.audio_files = {room: f"sim_{room}.wav" for room in ("A", "B", "C")}
+
         self.sub_category = rospy.Subscriber(
             "/task_status/category",  # 任务类别话题
             String,
@@ -38,19 +47,6 @@ class RoomDetector:
             String,
             self.audio_command_cb
         )
-
-        # 发布任务更新话题
-        self.update_pub = rospy.Publisher("/task_update", String, queue_size=10)
-        # 新增：发布音频播放完成反馈
-        self.audio_done_pub = rospy.Publisher("/audio_played_done", Bool, queue_size=10)
-
-        # 音频文件配置
-        self.audio_dir = "/home/iflytek/ucar_ws/src/speech_command/audio/all"
-        self.audio_files = {
-            "A": "sim_A.wav",
-            "B": "sim_B.wav",
-            "C": "sim_C.wav"
-        }
 
         rospy.loginfo("【room_detector】初始化完成，等待指令...")
         rospy.loginfo(f"音频文件目录: {self.audio_dir}")
@@ -100,36 +96,20 @@ class RoomDetector:
 
     def play_audio(self, audio_key):
         """播放指定音频文件并发送完成反馈"""
-        audio_filename = self.audio_files.get(audio_key)
-        if not audio_filename:
-            rospy.logwarn(f"无对应音频配置: {audio_key}")
-            # 即使失败也发送反馈，避免C++一直等待
-            self.audio_done_pub.publish(Bool(True))
-            return
-
-        audio_path = os.path.join(self.audio_dir, audio_filename)
-        if os.path.exists(audio_path):
-            rospy.loginfo(f"播放音频: {audio_filename}")
-            # 播放音频
-            result = os.system(f"aplay '{audio_path}'")
-            # 播放完成后发送反馈信号给C++节点
-            if result == 0:
-                rospy.loginfo("音频播放成功")
-                self.audio_done_pub.publish(Bool(True))
-            else:
-                rospy.logerror("音频播放失败")
-                # 即使失败也发送反馈，避免C++一直等待
-                self.audio_done_pub.publish(Bool(True))
-        else:
-            rospy.logwarn(f"音频文件不存在: {audio_path}")
-            # 文件不存在也发送反馈
+        path = os.path.join(self.audio_dir, self.audio_files[audio_key])
+        try:
+            subprocess.run(["aplay", path], check=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            rospy.logerr("房间播报失败: %s", exc)
+        finally:
+            # 此信号表示处理结束，保留原有的失败后继续导航行为。
             self.audio_done_pub.publish(Bool(True))
 
     def publish_update(self, key, value):
         msg = json.dumps({"key": key, "value": value})
+        self.status[key].publish(value)
         self.update_pub.publish(msg)
         rospy.loginfo(f"发布任务更新: {key} = {value}")
 
 if __name__ == "__main__":
     RoomDetector()
-    

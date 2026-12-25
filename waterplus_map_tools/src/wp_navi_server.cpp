@@ -66,7 +66,11 @@ void NaviWaypointCB(const std_msgs::String::ConstPtr &msg)
     }
     else
     {
-        ROS_ERROR("Failed to call service get_waypoint_name");
+        ROS_ERROR("Failed to resolve waypoint: %s", msg->data.c_str());
+        bNewCmd = false;
+        result_msg.data = "failure";
+        result_pub.publish(result_msg);
+        return;
     }
     bNewCmd = true;
 }

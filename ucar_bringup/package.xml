@@ -9,22 +9,9 @@
   <!-- 构建依赖 -->
   <buildtool_depend>catkin</buildtool_depend>
 
-  <!-- 运行依赖 -->
-  <depend>rospy</depend>
-  <depend>std_msgs</depend>
-  <depend>sensor_msgs</depend>
-  <depend>detection_msgs</depend>
-  <depend>robot_vision</depend>
-  <depend>ucar_manager</depend>
-  <depend>ucar_object_selector</depend>
-  <depend>ucar_room</depend>
-  <depend>ucar_final</depend>
-  <depend>ucar_traffic</depend>
-  <depend>ros_yolov5</depend>  <!-- 改成你的yolo推理节点所在包名 -->
-
-  <!-- 如果还有其他包，也添加在这里 -->
-
-  <export>
-  </export>
+  <exec_depend>ucar_camera</exec_depend>
+  <exec_depend>ucar_manager</exec_depend>
+  <exec_depend>ucar_room</exec_depend>
+  <exec_depend>ucar_final</exec_depend>
+  <exec_depend>speech_command</exec_depend>
 </package>
-

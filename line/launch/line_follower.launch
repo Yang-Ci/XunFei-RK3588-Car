@@ -1,13 +1,12 @@
 <launch>
-  <include file="$(find ucar_controller)/launch/base_driver.launch" > </include> <!--启动机器人底层驱动控制节点 (base_driver)-->
-
-  <include file="$(find usb_cam)/launch/usb_cam-test.launch"/>
-  <arg name="display_output" default="true"/>
-  <arg name="camera_topic" default="/usb_cam/image_raw"/>
-
-  <rosparam command="load" file="$(find line)/config/line_params.yaml" />
-  
+  <arg name="start_drivers" default="true"/>
+  <arg name="auto_start" default="true"/>
+  <group if="$(arg start_drivers)">
+    <include file="$(find ucar_controller)/launch/base_driver.launch"/>
+    <include file="$(find usb_cam)/launch/usb_cam-test.launch"/>
+  </group>
+  <rosparam command="load" file="$(find line)/config/line_params.yaml"/>
   <node pkg="line" type="line_follower_node" name="line_follower_node" output="screen">
-    </node>
-  
+    <param name="auto_start" value="$(arg auto_start)"/>
+  </node>
 </launch>

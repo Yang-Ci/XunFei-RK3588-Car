@@ -7,42 +7,15 @@
 #include <opencv2/imgproc/imgproc.hpp>
 #include <opencv2/highgui/highgui.hpp>
 
-#include <iostream>
+#include <algorithm>
 #include <string>
-#include <mutex>
-#include <condition_variable>
-#include <atomic>
-#include <thread>
-#include <chrono>
 
-cv::Mat current_image_buffer;
-std::mutex image_mutex;
-std::condition_variable image_cv;
-bool new_image_available = false;
-
-std::atomic<bool> detection_enabled(false);
-std::atomic<bool> detected(false);
-std::string detected_result;
+bool detection_enabled = false;
+bool display_output = false;
 ros::Publisher tl_result_pub;
 
-void imageCallback(const sensor_msgs::ImageConstPtr& msg) {
-    try {
-        cv_bridge::CvImagePtr cv_ptr = cv_bridge::toCvCopy(msg, sensor_msgs::image_encodings::BGR8);
-        std::lock_guard<std::mutex> lock(image_mutex);
-        current_image_buffer = cv_ptr->image.clone();
-        new_image_available = true;
-        image_cv.notify_one();
-    } catch (cv_bridge::Exception& e) {
-        ROS_ERROR("cv_bridge exception: %s", e.what());
-    }
-}
-
 void StartDetectCallback(const std_msgs::Bool::ConstPtr& msg) {
-    if (msg->data) {
-        detection_enabled = true;
-        detected = false;
-        ROS_INFO("[detector] 收到开始检测信号，准备检测...");
-    }
+    detection_enabled = msg->data;
 }
 
 std::string detectTrafficLightColor(const cv::Mat& roi_image) {
@@ -91,29 +64,13 @@ std::string detectTrafficLightColor(const cv::Mat& roi_image) {
     }
 }
 
-void detectionThreadFunc() {
-    cv::namedWindow("Traffic Light View", cv::WINDOW_AUTOSIZE);
-    while (ros::ok()) {
-        if (!detection_enabled) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            continue;
-        }
-
-        ROS_INFO("[detector] 检测模式开启，等待新图片...");
-        cv::Mat img;
-        {
-            std::unique_lock<std::mutex> lock(image_mutex);
-            image_cv.wait(lock, [] { return new_image_available || !ros::ok(); });
-            if (!ros::ok()) break;
-            img = current_image_buffer.clone();
-            new_image_available = false;
-        }
-
-        if (img.empty()) {
-            ROS_WARN("收到空图片，检测失败");
-            continue;
-        }
-
+// ros::spin 串行处理触发信号和新图像，无需缓存或后台轮询。
+void imageCallback(const sensor_msgs::ImageConstPtr& msg) {
+    if (!detection_enabled) return;
+    try {
+        auto frame = cv_bridge::toCvShare(msg, sensor_msgs::image_encodings::BGR8);
+        const auto& img = frame->image;
+        if (img.empty()) return;
         int img_width = img.cols;
         int img_height = img.rows;
         int roi_width = img_width * 0.30;
@@ -129,28 +86,24 @@ void detectionThreadFunc() {
         cv::Mat traffic_light_roi = img(roi);
         std::string color = detectTrafficLightColor(traffic_light_roi);
 
-        cv::rectangle(img, roi, cv::Scalar(255, 0, 0), 2);
-        cv::putText(img, "TL: " + color, cv::Point(50, 50),
-                    cv::FONT_HERSHEY_SIMPLEX, 1, cv::Scalar(0, 255, 0), 2);
-        cv::imshow("Traffic Light View", img);
-        cv::waitKey(1);
-
-        if (color != "Unknown") {
-            std_msgs::String result_msg;
-            result_msg.data = color;
-            tl_result_pub.publish(result_msg);
-
-            detected_result = color;
-            detected = true;
-            detection_enabled = false;
-            ROS_INFO("[detector] 红绿灯识别完成，结果: %s", color.c_str());
-        } else {
-            ROS_INFO("[detector] 未能识别红绿灯颜色，等待下一帧...");
+        if (display_output) {
+            cv::Mat preview = img.clone();
+            cv::rectangle(preview, roi, cv::Scalar(255, 0, 0), 2);
+            cv::putText(preview, "TL: " + color, cv::Point(50, 50),
+                        cv::FONT_HERSHEY_SIMPLEX, 1, cv::Scalar(0, 255, 0), 2);
+            cv::imshow("Traffic Light View", preview);
+            cv::waitKey(1);
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (color == "Unknown") return;
+        std_msgs::String result;
+        result.data = color;
+        tl_result_pub.publish(result);
+        detection_enabled = false;
+        ROS_INFO("红绿灯识别结果: %s", color.c_str());
+    } catch (const cv_bridge::Exception& e) {
+        ROS_ERROR("cv_bridge exception: %s", e.what());
     }
-    cv::destroyWindow("Traffic Light View");
 }
 
 int main(int argc, char** argv) {
@@ -164,11 +117,9 @@ int main(int argc, char** argv) {
 
     ROS_INFO("[detector] 等待交通灯检测任务...");
 
-    std::thread detect_thread(detectionThreadFunc);
-
+    ros::NodeHandle priv("~");
+    priv.param("display_output", display_output, false);
     ros::spin();
-
-    detect_thread.join();
 
     ROS_INFO("[detector] 节点关闭。");
     return 0;

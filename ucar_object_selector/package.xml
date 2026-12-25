@@ -62,4 +62,5 @@
     <!-- Other tools can request additional information be placed here -->
 
   </export>
+  <exec_depend>ucar_camera</exec_depend>
 </package>

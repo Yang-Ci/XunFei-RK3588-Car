@@ -1,47 +1,66 @@
-from std_msgs.msg import Bool
+#!/usr/bin/env python3
+import os
+import subprocess
+from threading import Lock
+
+import rospy
+from std_msgs.msg import Bool, String
+
+
+CATEGORY_ITEMS = {
+    "fruit": {"apple", "banana", "watermelon"},
+    "vegetable": {"tomato", "potato", "pepper"},
+    "dessert": {"milk", "cake", "coke"},
+}
+
+
+def final_audio(directory, category, first, second):
+    items = CATEGORY_ITEMS.get(category, set())
+    if first not in items or second not in items or first == second:
+        return None
+    # 仓库中的甜点录音使用 milk_cake 和 milk_coke 顺序。
+    for a, b in ((first, second), (second, first)):
+        path = os.path.join(directory, f"final_{category}_{a}_{b}.wav")
+        if os.path.isfile(path):
+            return path
+    return None
+
 
 class FinalAnnouncer:
     def __init__(self):
-        rospy.init_node("final_object_node")
-        self.category = None
-        self.obj1 = None
-        self.obj2 = None
-        self.has_announced = False
+        self.audio_dir = rospy.get_param("~audio_dir", os.path.expanduser("~/ucar_ws/src/speech_command/audio/all"))
+        self.state = {}
+        self.lock = Lock()
+        self.announced = False
+        self.done = rospy.Publisher("/speech_done", Bool, queue_size=1)
+        for field in ("category", "object1", "object2"):
+            rospy.Subscriber("/task_status/" + field, String, self.update, callback_args=field)
 
-        rospy.Subscriber("/task_status/category", String, self.cb_category)
-        rospy.Subscriber("/task_status/object1", String, self.cb_obj1)
-        rospy.Subscriber("/task_status/object2", String, self.cb_obj2)
+    def update(self, msg, field):
+        with self.lock:
+            if self.announced:
+                return
+            self.state[field] = msg.data.strip().lower()
+            if len(self.state) != 3:
+                return
+            path = final_audio(self.audio_dir, self.state["category"],
+                               self.state["object1"], self.state["object2"])
+            if not path:
+                rospy.logwarn("物品组合无效或缺少结算音频 %s", self.state)
+                return
+            self.announced = True
 
-        self.speech_done_pub = rospy.Publisher("/speech_done", Bool, queue_size=1)
-
-        rospy.loginfo("final_object_node 已启动，等待三个任务状态...")
-        rospy.spin()
-
-    def cb_category(self, msg):
-        self.category = msg.data.lower()
-        self.try_announce()
-
-    def cb_obj1(self, msg):
-        self.obj1 = msg.data.lower()
-        self.try_announce()
-
-    def cb_obj2(self, msg):
-        self.obj2 = msg.data.lower()
-        self.try_announce()
-
-    def try_announce(self):
-        if self.has_announced:
+        try:
+            subprocess.run(["aplay", path], check=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            rospy.logerr("结算播报失败: %s", exc)
+            with self.lock:
+                self.announced = False
             return
+        self.done.publish(True)
 
-        if self.category and self.obj1 and self.obj2:
-            objs = sorted([self.obj1, self.obj2])
-            filename = f"final_{self.category}_{objs[0]}_{objs[1]}.wav"
-            audio_path = os.path.expanduser(f"~/ucar_ws/src/speech_command/audio/all/{filename}")
-            if os.path.exists(audio_path):
-                rospy.loginfo(f"播放最终音频: {filename}")
-                os.system(f"aplay '{audio_path}'")
-                self.has_announced = True
-                rospy.sleep(0.5)
-                self.speech_done_pub.publish(True)
-            else:
-                rospy.logwarn(f"音频文件不存在: {filename}")
+
+if __name__ == "__main__":
+    rospy.init_node("final_object")
+    FinalAnnouncer()
+    rospy.spin()
