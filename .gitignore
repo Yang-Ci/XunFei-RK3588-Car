@@ -39,3 +39,7 @@ __pycache__/
 
 # RKNN runtime
 librknnrt.so
+
+# Vim swap files
+*.swp
+*.swo

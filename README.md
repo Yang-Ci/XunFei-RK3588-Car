@@ -69,9 +69,7 @@ src/
 ├── rviz/                     # RViz 可视化配置
 ├── waterplus_map_tools/      # 航点导航
 ├── multimaster_fkie/         # 多主机 ROS 同步
-├── yolo_tools/               # YOLO 工具脚本
-├── demo.py                   # 单张图片推理演示
-└── 111.py                    # 实时相机推理演示
+└── yolo_tools/               # YOLO 工具脚本
 ```
 
 ## 硬件要求
@@ -132,16 +130,6 @@ roslaunch ucar_map ucar_gmapping.launch
 
 ```bash
 roslaunch ucar_camera start_vision.launch
-```
-
-### 独立 Python 演示（无需 ROS）
-
-```bash
-# 单张图片推理
-python3 demo.py
-
-# 实时相机推理
-python3 111.py
 ```
 
 ## 竞赛任务流程

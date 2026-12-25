@@ -66,10 +66,6 @@ include_directories(
   ${catkin_INCLUDE_DIRS}
   ${Eigen3_INCLUDE_DIRS} 
 )
-catkin_install_python(PROGRAMS scripts/test.py
-  DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
-)
-
 include_directories(include)
 
 add_executable(base_driver  src/base_driver.cpp)
