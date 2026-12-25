@@ -145,6 +145,8 @@ bool runMission(double timeout) {
                 continue;
             case 9:
             case 10: {
+                // 服务调用前同步传递入口，避免异步航点消息与巡线激活顺序不确定。
+                ros::param::set("/line_follower/entry_waypoint", waypoint);
                 std_srvs::SetBool enable;
                 enable.request.data = true;
                 if (!enable_line.call(enable) || !enable.response.success) {

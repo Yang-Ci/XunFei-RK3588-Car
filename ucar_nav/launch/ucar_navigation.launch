@@ -5,6 +5,7 @@
   <arg name="display_output" default="false"/>
   <arg name="wait_for_wakeup" default="true"/>
   <arg name="task_timeout" default="120.0"/>
+  <arg name="course" default="province"/>
 
   <include file="$(find ucar_nav)/launch/nav.launch">
     <arg name="map_file" value="$(arg map_file)"/>
@@ -26,6 +27,8 @@
 
   <!-- 导航和巡线共享驱动。只有到达 9 或 10 后才允许巡线发布速度。 -->
   <include file="$(find line)/launch/line_follower.launch">
+    <arg name="course" value="$(arg course)"/>
+    <arg name="entry" value="auto"/>
     <arg name="start_drivers" value="false"/>
     <arg name="auto_start" value="false"/>
   </include>

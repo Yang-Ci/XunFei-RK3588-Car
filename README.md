@@ -1,6 +1,6 @@
 # UCAR 3.0 - 基于 RK3588 的 ROS 自主智能车
 
-一个基于 **ROS** 和 **Rockchip RK3588** 平台的自主智能车系统，专为全国大学生智能汽车竞赛设计。集成了 NPU 硬件加速的 YOLOv5 目标检测、SLAM 建图与导航、语音交互、交通灯识别、巡线避障等核心功能。
+一个基于 **ROS** 和 **Rockchip RK3588** 平台的自主智能车系统，专为全国大学生智能汽车竞赛设计。集成了 NPU 硬件加速的 YOLOv5 目标检测、SLAM 建图与导航、语音交互、交通灯识别、双白线巡线等核心功能。
 
 ## 功能特性
 
@@ -9,8 +9,8 @@
 - **SLAM 建图**: GMapping 实时建图
 - **语音交互**: 科大讯飞 AIUI 语音识别与唤醒
 - **交通灯识别**: HSV 颜色空间红绿灯检测
-- **巡线避障**: PID 巡线控制 + 障碍物规避状态机
-- **二维码识别**: 房间标识识别
+- **双白线巡线**支持 Y 形路口、国赛环岛和终点停车
+- **二维码识别**读取任务类别
 - **任务管理**: 多阶段竞赛任务调度与状态管理
 
 ## 系统架构
@@ -33,10 +33,10 @@
          │                │                │
    ┌─────▼─────┐   ┌─────▼─────┐   ┌─────▼─────┐
    │  环境感知  │   │  自主导航  │   │  任务管理  │
-   │ rknn_ros  │   │ amcl      │   │ task_mgr  │
+   │ RKNNLite  │   │ amcl      │   │ task_mgr  │
    │ YOLOv5   │   │ move_base │   │ room_det  │
    │ 交通灯   │   │ map_server│   │ final_obj │
-   │ 巡线     │   │ teb_local │   │ wakeup    │
+   │ 巡线     │   │ teb_local │   │ se_nav    │
    │ 二维码   │   │ costmap   │   │ voice_pb  │
    └───────────┘   └───────────┘   └───────────┘
 ```
@@ -51,7 +51,7 @@ src/
 ├── ucar_map/                 # SLAM 建图与地图文件
 ├── navigation/               # ROS 导航栈 (move_base, amcl, teb等)
 ├── color/                    # 交通灯颜色检测
-├── line/                     # PID 巡线与避障
+├── line/                     # 双白线跟踪与国赛环岛
 ├── speech_command/           # 科大讯飞 AIUI 语音命令
 ├── wakeup_handler/           # 唤醒词处理
 ├── voice_playback/           # 语音播放
@@ -100,13 +100,47 @@ catkin_make
 source devel/setup.bash
 ```
 
-### 完整系统（竞赛模式）
+### 竞赛启动
 
 ```bash
-roslaunch ucar_nav ucar_navigation.launch
+# 省赛 / 全国选拔赛（默认）
+roslaunch ucar_nav ucar_navigation.launch course:=province
+
+# 全国总决赛（增加环岛）
+roslaunch ucar_nav ucar_navigation.launch course:=national
 ```
 
-启动内容：底盘驱动、激光雷达、AMCL 定位、Move Base 导航、地图服务、RViz、语音命令、视觉/任务系统、唤醒处理、ROSBridge、航点导航、交通灯检测。
+两条命令任选一条。默认等待 `/wakeup_event` 为真，`se_nav` 直接处理唤醒。不要再并行启动 `wakeup_listener`、其他航点执行器或独立巡线节点。无显示器时可加 `rviz:=false`，视觉预览默认关闭。
+
+- 准备与现场地图对应的 `~/waypoints.xml`，航点名称为 1 到 10，必须精确匹配。仓库未提供实车航点文件。可用 `waypoints:=/path/waypoints.xml` 和 `map_file:=/path/map.yaml` 覆盖路径。
+- 二维码提供任务类别，RKNNLite 推理节点输出 `/yolo_objects`。物品选择和房间识别分别提供 `/task_status/object1` 和 `/task_status/object2`，结算节点在类别和两件有效物品齐全后播报一次。
+- 航点 6 需要外部仿真端接收 `/start_simulation`，通过 `/sim_detected` 返回包含 room 与 objects 的 JSON、通过 `/room_feedback` 返回房间字母，并向 `/simulation_done` 发送字符串 `done`。等待扫码播报、仿真完成和房间播报的超时分别由同一个 `task_timeout` 设置，默认 120 秒。超时中止任务。
+- 航点 7 绿灯去 9，否则去 8。航点 8 原地复查，绿灯去 10。到达 9 或 10 后通过 `/line_follower/enable` 接管底盘，巡线之前不发布速度。竞赛模式只启动一套底盘和相机。
+
+### Y 形双白线巡线
+
+在 [line/config/line_params.yaml](line/config/line_params.yaml) 校准实车。先低速验证方向、停车位置和传感器，再联调全程。巡线只跟踪白色边界，不具备独立绕障能力。
+
+| 配置 | 默认行为与校准方法 |
+|---|---|
+| `waypoint_9`、`waypoint_10` | 暂按 9 右、10 左。以现场地图实际入口为准，反向时互换这两个值。 |
+| `vision` | 在图像高度 40% 和 90% 位置测左右白线中心间距，除以图像宽度后填入 `far_width` 和 `near_width`。用 `/line_follower/debug_image` 查看白色掩膜。 |
+| `ring` | 国赛模式默认右入口逆时针、左入口顺时针。行进 `start_m` 后根据持续分岔或同向转角识别入环。累计转角达到 300° 后可选出口，接近 360° 时也可凭连续直道出环。超过 420° 仍未出环则停车。角度均为调试起点，需按实际赛道校准。 |
+| `finish_min_m` | 省赛从接管开始、国赛从出环开始计程。达到最短距离后，在车道内连续三帧检测到白色横带才确认停车。 |
+| `speed`、`pid` | 默认前进速度 0.30 m/s，最大角速度 1.0 rad/s。误差按半幅图像宽度归一化，不能沿用旧版像素 PID 增益。 |
+
+独立联调时，下面的命令会启动相机和底盘，先保持暂停。已有驱动或回放 rosbag 时加 `start_drivers:=false`，确认有 `/odom` 与 `/usb_cam/image_raw`。回放时隔离实车底盘。
+
+```bash
+roslaunch line line_follower.launch course:=national entry:=left auto_start:=false
+# 另一个终端
+rosservice call /line_follower/enable "data: true"
+rostopic echo /line_follower/status
+# 暂停
+rosservice call /line_follower/enable "data: false"
+```
+
+持续丢线、图像或里程计超时会停车，重新获得有效数据后可恢复。终点 `finished`、里程计跳变 `odom_jump` 和环岛异常 `ring_fault` 会解除接管，重新启用会从头计程。
 
 ### 仅导航
 
@@ -132,16 +166,6 @@ roslaunch ucar_map ucar_gmapping.launch
 roslaunch ucar_camera start_vision.launch
 ```
 
-## 竞赛任务流程
-
-1. **任务分配**: 通过语音或系统指令接收类别（水果/蔬菜/甜点）
-2. **目标检测**: 使用 YOLOv5 检测环境中的物品
-3. **物品选取**: 拾取两个匹配类别的物品
-4. **房间导航**: 导航至正确房间（A/B/C），通过二维码或视觉标识识别
-5. **交通灯处理**: 根据红绿灯检测停止/通行
-6. **巡线行驶**: 沿赛道巡线，自动规避障碍物
-7. **最终结算**: 播报完成的类别与两个物品名称
-
 ## 检测类别
 
 | 类别 | 物品 |
@@ -155,7 +179,10 @@ roslaunch ucar_camera start_vision.launch
 | 话题 | 类型 | 说明 |
 |------|------|------|
 | `/usb_cam/image_raw` | sensor_msgs/Image | 相机图像 |
-| `/objects` | object_information_msgs/Object | 检测结果 |
+| `/objects` | object_information_msgs/Object | 独立 rknn_ros 检测结果 |
+| `/yolo_objects` | std_msgs/String | 竞赛模式 RKNNLite 检测类别 |
+| `/odom` | nav_msgs/Odometry | 巡线距离与航向 |
+| `/line_follower/status` | std_msgs/String | 巡线阶段与停车原因 |
 | `/cmd_vel` | geometry_msgs/Twist | 速度指令 |
 | `/scan` | sensor_msgs/LaserScan | 激光雷达数据 |
 | `/task_status/*` | std_msgs/String | 任务状态 |

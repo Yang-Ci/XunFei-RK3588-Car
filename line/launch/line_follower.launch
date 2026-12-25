@@ -1,12 +1,16 @@
 <launch>
   <arg name="start_drivers" default="true"/>
   <arg name="auto_start" default="true"/>
+  <arg name="course" default="province"/>
+  <arg name="entry" default="right"/>
   <group if="$(arg start_drivers)">
     <include file="$(find ucar_controller)/launch/base_driver.launch"/>
     <include file="$(find usb_cam)/launch/usb_cam-test.launch"/>
   </group>
-  <rosparam command="load" file="$(find line)/config/line_params.yaml"/>
   <node pkg="line" type="line_follower_node" name="line_follower_node" output="screen">
+    <rosparam command="load" file="$(find line)/config/line_params.yaml"/>
+    <param name="course" value="$(arg course)"/>
+    <param name="entry" value="$(arg entry)"/>
     <param name="auto_start" value="$(arg auto_start)"/>
   </node>
 </launch>

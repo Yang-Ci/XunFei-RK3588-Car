@@ -1,34 +1,20 @@
-# PID 控制器参数
-pid:
-  kp: 0.1  # 比例增益，主要影响转向响应速度和误差纠正能力
-  ki: 0.0   # 积分增益，用于消除长期静态误差
-  kd: 0.0   # 微分增益，用于抑制震荡，提高稳定性
-
-# 速度参数
-speed:
-  linear: 0.3           # 小车前进的线速度 (m/s)
-  angular_max: 1.0      # 小车最大的角速度 (rad/s)
-
-# 障碍物检测参数
-obstacle:
-  pixel_threshold: 2000 # 识别为障碍物的最小像素点数量阈值
-
-# 图像处理参数 (示例，如果后续需要更精细的颜色阈值，可以加在这里)
-# color_thresholds:
-#   lower_black_h: 0
-#   lower_black_s: 0
-#   lower_black_v: 0
-#   upper_black_h: 180
-#   upper_black_s: 255
-#   upper_black_v: 50
-#   lower_yellow_h: 26
-#   lower_yellow_s: 43
-#   lower_yellow_v: 46
-#   upper_yellow_h: 34
-#   upper_yellow_s: 255
-#   upper_yellow_v: 255
-
-# 避障动作持续时间 (秒)
-avoidance:
-  turn_duration: 1.5    # 避障时每次转弯的持续时间
-  forward_duration: 1.5 # 避障时向前直行的持续时间
+# 对应入口由实车航点表决定。若左右相反，互换这两个值。
+waypoint_9: right
+waypoint_10: left
+vision:
+  white_min: 150
+  saturation_max: 85
+  # 图像高度比例和对应位置的左右白线中心间距（占图像宽度的比例）
+  top: 0.40
+  bottom: 0.90
+  far_width: 0.23
+  near_width: 0.58
+# 控制误差以半幅图像宽度为单位，微分与积分使用秒。
+pid: {kp: 1.8, ki: 0.0, kd: 0.04}
+speed: {linear: 0.30, angular_max: 1.0}
+sensor_timeout_s: 0.35
+ring:
+  start_m: 0.60       # 进入巡线后至少行驶此距离再寻找环岛
+  exit_min_deg: 300.0 # 此角度之后才根据连续分岔尝试出环
+  target_deg: 360.0   # 接近目标累计角度且看到稳定直道也可出环
+finish_min_m: 1.0     # 省赛从巡线开始、国赛从出环开始计程
