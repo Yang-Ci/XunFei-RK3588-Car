@@ -1,4 +1,7 @@
 #include "lane_tracker.hpp"
+#include "laser_avoidance.hpp"
+#include <sensor_msgs/LaserScan.h>
+#include <tf/transform_listener.h>
 #include <ros/ros.h>
 #include <cv_bridge/cv_bridge.h>
 #include <image_transport/image_transport.h>
@@ -16,7 +19,14 @@ class LineFollower {
     image_transport::ImageTransport it_{nh_};
     image_transport::Subscriber image_sub_;
     image_transport::Publisher debug_pub_;
-    ros::Subscriber odom_sub_;
+    ros::Subscriber odom_sub_, scan_sub_;
+    tf::TransformListener transforms_;
+    lane::Avoidance avoid_;
+    lane::Cloud cloud_;
+    ros::WallTime last_scan_;
+    ros::Time last_stamp_;
+    int straight_frames_ = 0;
+    double yaw_ = 0;
     ros::Publisher vel_, status_;
     ros::ServiceServer enable_;
     ros::WallTimer watchdog_;
@@ -49,6 +59,10 @@ class LineFollower {
     void start(const std::string& side) {
         tracker_.reset();
         route_.reset();
+        avoid_.reset();
+        straight_frames_ = 0;
+        last_scan_ = ros::WallTime();
+        last_stamp_ = ros::Time();
         route_.entry = side == "right" ? 1 : -1;
         active_ = true;
         have_odom_ = false;
@@ -92,16 +106,89 @@ class LineFollower {
         }
         have_odom_ = true;
         last_odom_ = ros::WallTime::now();
-        route_.odometry(ds, yaw);
+        yaw_ = yaw;
+        if (!avoid_.maneuvering()) route_.odometry(ds, yaw);
+    }
+
+    void sensorStop(const std::string& reason) {
+        // 横移途中丢失定位或雷达后，车身可能已在车道外，要求人工复位。
+        if (avoid_.maneuvering()) active_ = false;
+        else avoid_.reset();
+        last_scan_ = last_pair_ = ros::WallTime();
+        straight_frames_ = 0;
+        tracker_.reset();
+        stop(reason);
     }
 
     void checkTimeout(const ros::WallTimerEvent&) {
         if (!active_) return;
         const auto now = ros::WallTime::now();
-        if ((now - last_image_).toSec() > timeout_ || (now - last_odom_).toSec() > timeout_) {
-            stop("sensor_timeout");
-            tracker_.reset();
+        if ((now - last_image_).toSec() > timeout_ || (now - last_odom_).toSec() > timeout_)
+            sensorStop("sensor_timeout");
+        else if (!last_scan_.isZero() && (now - last_scan_).toSec() > timeout_)
+            sensorStop("scan_timeout");
+    }
+
+    void scan(const sensor_msgs::LaserScan::ConstPtr& msg) {
+        if (!active_) return;
+        const auto now = ros::WallTime::now();
+        if (!have_odom_ || (now - last_odom_).toSec() > timeout_ ||
+            (now - last_image_).toSec() > timeout_) {
+            sensorStop("sensor_timeout");
+            return;
         }
+        if (!last_scan_.isZero() && (now - last_scan_).toSec() > timeout_) {
+            sensorStop("scan_timeout");
+            return;
+        }
+        if (!msg->header.stamp.isZero()) {
+            if (msg->header.stamp <= last_stamp_) return;
+            if (std::abs((ros::Time::now() - msg->header.stamp).toSec()) > timeout_) {
+                sensorStop("scan_stale");
+                return;
+            }
+            last_stamp_ = msg->header.stamp;
+        }
+        tf::StampedTransform tf_laser;
+        try {
+            transforms_.lookupTransform("base_link", msg->header.frame_id, ros::Time(0), tf_laser);
+        } catch (const tf::TransformException& ex) {
+            ROS_WARN_THROTTLE(1, "雷达坐标变换失败: %s", ex.what());
+            sensorStop("scan_tf_error");
+            return;
+        }
+        const auto& t = tf_laser.getOrigin();
+        const lane::Pose laser{t.x(), t.y(), tf::getYaw(tf_laser.getRotation())};
+        if (!cloud_.project(msg->ranges, msg->angle_min, msg->angle_increment,
+                            msg->range_min, msg->range_max, laser)) {
+            sensorStop("scan_invalid");
+            return;
+        }
+        last_scan_ = now;
+        const bool was_moving = avoid_.maneuvering();
+        const auto motion = avoid_.update(cloud_, {x_, y_, yaw_}, now.toSec(), straight_frames_ >= 3);
+        if (avoid_.tracking()) return;  // 只有此状态允许图像回调发布 PID 速度。
+        if (avoid_.failed()) {
+            active_ = false;
+            stop(motion.status);
+            return;
+        }
+        if (was_moving && !avoid_.maneuvering()) {
+            // 只计绕障的纵向进度，不把来回横移计入环岛或终点距离。
+            route_.odometry(std::max(0.0, avoid_.passedDistance()), yaw_);
+            tracker_.reset();
+            straight_frames_ = 0;
+            last_pair_ = ros::WallTime();
+        }
+        if (motion.forward == 0 && motion.lateral == 0) {
+            stop(motion.status);
+            return;
+        }
+        geometry_msgs::Twist cmd;
+        cmd.linear.x = motion.forward;
+        cmd.linear.y = motion.lateral;
+        vel_.publish(cmd);
+        status(motion.status);
     }
 
     void control(const lane::Estimate& e, const ros::WallTime& now) {
@@ -128,9 +215,8 @@ class LineFollower {
         // 未接管时不能向 /cmd_vel 发送任何指令，包括零速度。
         if (!active_) return;
         const auto now = ros::WallTime::now();
-        last_image_ = now;
         if (!have_odom_ || (now - last_odom_).toSec() > timeout_) {
-            stop("waiting_odom");
+            sensorStop("waiting_odom");
             return;
         }
         cv::Mat hsv, mask;
@@ -141,14 +227,30 @@ class LineFollower {
             cv::morphologyEx(mask, mask, cv::MORPH_CLOSE, cv::Mat());
         } catch (const std::exception& ex) {
             ROS_ERROR_THROTTLE(1, "巡线图像无效: %s", ex.what());
-            stop("image_error");
+            sensorStop("image_error");
             return;
         }
 
         if (debug_pub_.getNumSubscribers() > 0)
             debug_pub_.publish(cv_bridge::CvImage(msg->header, sensor_msgs::image_encodings::MONO8, mask).toImageMsg());
+        last_image_ = now;
+        if (last_scan_.isZero()) {
+            if (status_text_ == "acquiring" || status_text_ == "sensor_timeout") status("waiting_scan");
+            return;
+        }
+        if ((now - last_scan_).toSec() > timeout_) {
+            sensorStop("scan_timeout");
+            return;
+        }
+        if (avoid_.maneuvering()) return;
         const auto e = tracker_.track(mask.data, mask.cols, mask.rows, int(mask.step[0]), route_.branch());
+        const bool straight = e.valid && e.paired >= 4 && !e.fork && !e.stop_bar &&
+                              std::abs(e.heading) < 0.18 && std::abs(e.error) < 0.22 &&
+                              route_.stage != lane::Stage::Circle;
+        straight_frames_ = straight ? std::min(3, straight_frames_ + 1) : 0;
+        if (!avoid_.tracking()) return;
         route_.observe(e);
+        if (route_.stage == lane::Stage::Circle) straight_frames_ = 0;
         if (route_.stage == lane::Stage::Finished || route_.stage == lane::Stage::Fault) {
             active_ = false;
             stop(route_.stage == lane::Stage::Finished ? "finished" : "ring_fault");
@@ -207,6 +309,21 @@ public:
         priv_.param("ring/exit_min_deg", route_.exit_min, 300.0);
         priv_.param("ring/target_deg", route_.exit_target, 360.0);
         priv_.param("finish_min_m", route_.finish_min, 1.0);
+        priv_.param("avoidance/trigger_m", avoid_.trigger, 0.38);
+        priv_.param("avoidance/hard_stop_m", avoid_.hard_stop, 0.10);
+        priv_.param("avoidance/max_offset_m", avoid_.max_offset, 0.52);
+        priv_.param("avoidance/pass_limit_m", avoid_.pass_limit, 1.35);
+        priv_.param("avoidance/speed_mps", avoid_.speed, 0.14);
+        priv_.param("avoidance/margin_m", avoid_.margin, 0.05);
+        priv_.param("avoidance/timeout_s", avoid_.timeout, 18.0);
+        std::string preferred;
+        priv_.param<std::string>("avoidance/preferred_side", preferred, "left");
+        if (preferred != "left" && preferred != "right")
+            throw std::invalid_argument("avoidance/preferred_side must be left or right");
+        avoid_.preferred = preferred == "left" ? 1 : -1;
+        avoid_.speed = std::min(avoid_.speed, speed_);
+        if (!avoid_.valid())
+            throw std::invalid_argument("invalid avoidance parameters");
         route_.national = course == "national";
         if (entry_ != "left" && entry_ != "right" && (entry_ != "auto" || auto_start))
             throw std::invalid_argument("auto 入口仅用于航点接管模式");
@@ -222,6 +339,7 @@ public:
         status_ = nh_.advertise<std_msgs::String>("/line_follower/status", 1, true);
         debug_pub_ = it_.advertise("/line_follower/debug_image", 1);
         enable_ = nh_.advertiseService("/line_follower/enable", &LineFollower::enable, this);
+        scan_sub_ = nh_.subscribe("/scan", 1, &LineFollower::scan, this);
         odom_sub_ = nh_.subscribe("/odom", 10, &LineFollower::odom, this);
         image_sub_ = it_.subscribe("/usb_cam/image_raw", 1, &LineFollower::image, this);
         watchdog_ = nh_.createWallTimer(ros::WallDuration(0.05), &LineFollower::checkTimeout, this);

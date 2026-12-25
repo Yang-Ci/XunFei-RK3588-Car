@@ -18,3 +18,14 @@ ring:
   exit_min_deg: 300.0 # 此角度之后才根据连续分岔尝试出环
   target_deg: 360.0   # 接近目标累计角度且看到稳定直道也可出环
 finish_min_m: 1.0     # 省赛从巡线开始、国赛从出环开始计程
+
+# 相对于车头的净距。横移上限还需按现场白线内的可用空间校准。
+avoidance:
+  trigger_m: 0.38
+  hard_stop_m: 0.10
+  margin_m: 0.05
+  max_offset_m: 0.52
+  pass_limit_m: 1.35
+  speed_mps: 0.14
+  timeout_s: 18.0
+  preferred_side: left

@@ -9,7 +9,7 @@
 - **SLAM 建图**: GMapping 实时建图
 - **语音交互**: 科大讯飞 AIUI 语音识别与唤醒
 - **交通灯识别**: HSV 颜色空间红绿灯检测
-- **双白线巡线**支持 Y 形路口、国赛环岛和终点停车
+- **双白线巡线**支持 Y 形路口、国赛环岛、激光雷达绕障和终点停车
 - **二维码识别**读取任务类别
 - **任务管理**: 多阶段竞赛任务调度与状态管理
 
@@ -119,7 +119,7 @@ roslaunch ucar_nav ucar_navigation.launch course:=national
 
 ### Y 形双白线巡线
 
-在 [line/config/line_params.yaml](line/config/line_params.yaml) 校准实车。先低速验证方向、停车位置和传感器，再联调全程。巡线只跟踪白色边界，不具备独立绕障能力。
+在 [line/config/line_params.yaml](line/config/line_params.yaml) 校准实车。先低速验证方向、停车位置和传感器，再联调全程。巡线与激光雷达避障由同一节点控制。
 
 | 配置 | 默认行为与校准方法 |
 |---|---|
@@ -129,7 +129,7 @@ roslaunch ucar_nav ucar_navigation.launch course:=national
 | `finish_min_m` | 省赛从接管开始、国赛从出环开始计程。达到最短距离后，在车道内连续三帧检测到白色横带才确认停车。 |
 | `speed`、`pid` | 默认前进速度 0.30 m/s，最大角速度 1.0 rad/s。误差按半幅图像宽度归一化，不能沿用旧版像素 PID 增益。 |
 
-独立联调时，下面的命令会启动相机和底盘，先保持暂停。已有驱动或回放 rosbag 时加 `start_drivers:=false`，确认有 `/odom` 与 `/usb_cam/image_raw`。回放时隔离实车底盘。
+独立联调时，下面的命令会启动相机、底盘和激光雷达，先保持暂停。已有驱动或回放 rosbag 时加 `start_drivers:=false`，确认有 `/scan`、`/odom` 和 `/usb_cam/image_raw`，以及雷达到 `base_link` 的 TF。回放时隔离实车底盘。
 
 ```bash
 roslaunch line line_follower.launch course:=national entry:=left auto_start:=false
@@ -140,7 +140,28 @@ rostopic echo /line_follower/status
 rosservice call /line_follower/enable "data: false"
 ```
 
-持续丢线、图像或里程计超时会停车，重新获得有效数据后可恢复。终点 `finished`、里程计跳变 `odom_jump` 和环岛异常 `ring_fault` 会解除接管，重新启用会从头计程。
+普通巡线时，持续丢线、图像、雷达或里程计超时会停车，重新获得有效数据后可恢复。终点 `finished`、里程计跳变 `odom_jump` 和环岛异常 `ring_fault` 会解除接管，重新启用会从头计程。
+
+### 巡线阶段的激光雷达避障
+
+省赛和国赛默认启用。竞赛启动复用导航的雷达和坐标变换，独立启动由 `line_follower.launch` 启动 YDLIDAR。请勿同时运行 `ucar_nav/lidar_node`，否则两个节点都会发送 `/cmd_vel`。
+
+1. 巡线节点将 `/scan` 转到 `base_link`。前方车身通道内出现障碍时先发零速度。连续 3 帧雷达确认障碍，且连续 3 帧相机确认直道后才允许横移。在分岔、环岛或无法确认双线时停车等待。
+2. 先检查左右两侧车身扫过的区域，再选横移量较小的可用通道。通过 `/odom` 反馈控制横移、低速前进和横移回原车道。只有车尾越过障碍且回程区域连续两帧可用，才开始返回。横移距离不计入赛道里程。
+3. 返回后清空旧的边线估计，重新确认双白线再恢复 PID 巡线。绕行期间不会同时发送视觉转向指令。
+
+通过 `/line_follower/status` 查看阶段。正常绕行经过 `avoiding_shift`、`avoiding_pass`、`avoiding_return` 和 `reacquiring`。前方过近、两侧堵塞或途中出现新障碍时停车。超时或姿态偏差过大时进入 `avoidance_fault`。绕行途中雷达、图像、里程计或雷达 TF 异常也会停车并解除接管，需先检查并将车复位到双线内再重新启用。
+
+| `avoidance` 参数 | 初值 | 含义 |
+|---|---:|---|
+| `trigger_m` / `hard_stop_m` | 0.38 / 0.10 m | 从车头计算的触发净距和禁止起步绕行的近距阈值 |
+| `margin_m` | 0.05 m | 底盘轮廓外预留的空间 |
+| `max_offset_m` | 0.52 m | 相对原轨迹的横移上限 |
+| `speed_mps` | 0.14 m/s | 绕行速度，同时受巡线速度上限约束 |
+| `preferred_side` | left | 两侧所需横移量相同时优先选左，可改为 right |
+| `pass_limit_m` / `timeout_s` | 1.35 m / 18 s | 前进距离和单次绕行总时间上限 |
+
+以上均为未上车标定的初值。雷达只能观察扫描平面内的回波，无法测量地面白线的可通行宽度。先核对雷达 TF、底盘横移正负方向和实际制动距离。按现场赛道宽度扣除车身半宽和余量后，设置 `max_offset_m`。如果不足以绕行，保留停车等待，不要扩大横移范围。
 
 ### 仅导航
 

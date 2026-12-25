@@ -5,6 +5,7 @@
   <arg name="entry" default="right"/>
   <group if="$(arg start_drivers)">
     <include file="$(find ucar_controller)/launch/base_driver.launch"/>
+    <include file="$(find ydlidar)/launch/ydlidar.launch"/>
     <include file="$(find usb_cam)/launch/usb_cam-test.launch"/>
   </group>
   <node pkg="line" type="line_follower_node" name="line_follower_node" output="screen">

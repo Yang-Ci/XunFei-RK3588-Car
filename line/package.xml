@@ -51,6 +51,8 @@
   <buildtool_depend>catkin</buildtool_depend>
   <depend>std_srvs</depend>
   <depend>nav_msgs</depend>
+  <depend>tf</depend>
+  <exec_depend>ydlidar</exec_depend>
   <build_depend>cv_bridge</build_depend>
   <build_depend>geometry_msgs</build_depend>
   <build_depend>image_transport</build_depend>
